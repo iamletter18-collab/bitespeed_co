@@ -48,26 +48,42 @@ def prepare_data(df):
     df['is_bridge_day'] = pd.to_numeric(df['is_bridge_day'], errors='coerce').fillna(0).astype(int)
     df['is_exam_week'] = pd.to_numeric(df['is_exam_week'], errors='coerce').fillna(0).astype(int)
 
+    # Aggregate to unique (date_obj, item, time_slot) to prevent duplicate-row lag distortion
+    df = df.groupby(['date_obj', 'item', 'time_slot'], as_index=False).agg({
+        'quantity': 'sum',
+        'is_holiday': 'max',
+        'is_bridge_day': 'max',
+        'is_exam_week': 'max',
+        'temperature_celsius': 'mean',
+        'weather': lambda x: x.mode()[0] if len(x.mode()) > 0 else 'sunny',
+        'season': lambda x: x.mode()[0] if len(x.mode()) > 0 else 'winter',
+    })
+
     df['day_of_week'] = df['date_obj'].dt.dayofweek
     df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
     df['month'] = df['date_obj'].dt.month
+    df['day_of_month'] = df['date_obj'].dt.day
     
     df['meal_type'] = df['time_slot'].apply(get_meal_type)
     df['is_peak_hour'] = df['time_slot'].isin([8, 9, 13, 14]).astype(int)
     
-    df = df.sort_values(['date_obj', 'time_slot']).reset_index(drop=True)
+    df = df.sort_values(['date_obj', 'time_slot', 'item']).reset_index(drop=True)
     
     # Lag features must use shift(1) to avoid leaking current row's target
-    df['prev_qty'] = df.groupby(['item', 'time_slot'])['quantity'].shift(1).fillna(0)
-    df['lag_1'] = df.groupby(['item', 'time_slot'])['quantity'].shift(1).fillna(0)
-    df['lag_2'] = df.groupby(['item', 'time_slot'])['quantity'].shift(2).fillna(0)
-    df['lag_3'] = df.groupby(['item', 'time_slot'])['quantity'].shift(3).fillna(0)
-    df['rolling_mean_3'] = df.groupby(['item', 'time_slot'])['quantity'].transform(lambda x: x.shift(1).rolling(3).mean()).fillna(0)
-    df['rolling_mean_7'] = df.groupby(['item', 'time_slot'])['quantity'].transform(lambda x: x.shift(1).rolling(7).mean()).fillna(0)
-    df['rolling_mean_14'] = df.groupby(['item', 'time_slot'])['quantity'].transform(lambda x: x.shift(1).rolling(14).mean()).fillna(0)
-    df['item_variance'] = df.groupby(['item', 'time_slot'])['quantity'].transform(lambda x: x.shift(1).rolling(7).var()).fillna(0)
-    df['lag_7'] = df.groupby(['item', 'time_slot'])['quantity'].shift(7).fillna(0)
+    g = df.groupby(['item', 'time_slot'])['quantity']
+    df['prev_qty'] = g.shift(1).fillna(0)
+    df['lag_1'] = g.shift(1).fillna(0)
+    df['lag_2'] = g.shift(2).fillna(0)
+    df['lag_3'] = g.shift(3).fillna(0)
+    df['rolling_mean_3'] = g.transform(lambda x: x.shift(1).rolling(3, min_periods=1).mean()).fillna(0)
+    df['rolling_mean_7'] = g.transform(lambda x: x.shift(1).rolling(7, min_periods=1).mean()).fillna(0)
+    df['rolling_mean_14'] = g.transform(lambda x: x.shift(1).rolling(14, min_periods=1).mean()).fillna(0)
+    df['item_variance'] = g.transform(lambda x: x.shift(1).rolling(7, min_periods=1).var()).fillna(0)
+    df['lag_7'] = g.shift(7).fillna(0)
     df['momentum'] = df['rolling_mean_3'] - df['rolling_mean_7']
+    df['dow_slot_rolling_4'] = df.groupby(['item', 'day_of_week', 'time_slot'])['quantity'].transform(
+        lambda x: x.shift(1).rolling(4, min_periods=1).mean()
+    ).fillna(0)
     
     # --- Event-Based Flags ---
     df['is_morning_break'] = (df['time_slot'] == 11).astype(int)
@@ -89,10 +105,11 @@ def prepare_data(df):
     dec5_end_idx = cutoff_candidates[0] if len(cutoff_candidates) > 0 else len(df)
     split_idx = max(1, int(dec5_end_idx * 0.8))
     
-    train_df = df.iloc[:split_idx].copy()
+    train_df = df.iloc[:dec5_end_idx].copy()
     
-    # Historical Dictionaries strictly from training data
+    # Historical Dictionaries strictly from training data (<= Dec 5, 2026)
     hist_avg = train_df.groupby(['item', 'day_of_week', 'time_slot'])['quantity'].mean().to_dict()
+    item_slot_avg = train_df.groupby(['item', 'time_slot'])['quantity'].mean().to_dict()
     item_meal_dict = train_df.groupby(['item', 'meal_type'])['quantity'].mean().to_dict()
     item_weather_dict = train_df.groupby(['item', 'weather'])['quantity'].mean().to_dict()
     item_season_dict = train_df.groupby(['item', 'season'])['quantity'].mean().to_dict()
@@ -101,6 +118,7 @@ def prepare_data(df):
 
     # Safely apply mappings across the entire dataframe
     df['item_time_avg'] = df.apply(lambda r: hist_avg.get((r['item'], r['day_of_week'], r['time_slot']), item_avg.get(r['item'], 0)), axis=1)
+    df['item_slot_avg'] = df.apply(lambda r: item_slot_avg.get((r['item'], r['time_slot']), item_avg.get(r['item'], 0)), axis=1)
     df['item_meal_avg'] = df.apply(lambda r: item_meal_dict.get((r['item'], r['meal_type']), item_avg.get(r['item'], 0)), axis=1)
     df['item_weather_avg'] = df.apply(lambda r: item_weather_dict.get((r['item'], r['weather']), item_avg.get(r['item'], 0)), axis=1)
     df['item_season_avg'] = df.apply(lambda r: item_season_dict.get((r['item'], r['season']), item_avg.get(r['item'], 0)), axis=1)
@@ -116,26 +134,32 @@ def prepare_data(df):
     df['month_sin'] = np.sin(2 * np.pi * df['month'] / 12.0)
     df['month_cos'] = np.cos(2 * np.pi * df['month'] / 12.0)
     
-    latest_trend = df.groupby(['item', 'time_slot']).last()['rolling_mean_3'].to_dict()
-    latest_lag7 = df.groupby(['item', 'time_slot']).last()['lag_7'].to_dict()
-    latest_prev = df.groupby(['item', 'time_slot']).last()['prev_qty'].to_dict()
-    latest_lag1 = df.groupby(['item', 'time_slot']).last()['lag_1'].to_dict()
-    latest_lag2 = df.groupby(['item', 'time_slot']).last()['lag_2'].to_dict()
-    latest_lag3 = df.groupby(['item', 'time_slot']).last()['lag_3'].to_dict()
-    latest_rolling14 = df.groupby(['item', 'time_slot']).last()['rolling_mean_14'].to_dict()
-    latest_item_variance = df.groupby(['item', 'time_slot']).last()['item_variance'].to_dict()
+    train_recent_slot = train_df.sort_values('date_obj').groupby(['item', 'time_slot']).last()
+    latest_trend = train_recent_slot['rolling_mean_3'].to_dict()
+    latest_lag7 = train_recent_slot['lag_7'].to_dict()
+    latest_prev = train_recent_slot['prev_qty'].to_dict()
+    latest_lag1 = train_recent_slot['lag_1'].to_dict()
+    latest_lag2 = train_recent_slot['lag_2'].to_dict()
+    latest_lag3 = train_recent_slot['lag_3'].to_dict()
+    latest_rolling14 = train_recent_slot['rolling_mean_14'].to_dict()
+    latest_item_variance = train_recent_slot['item_variance'].to_dict()
+
+    train_recent_dow = train_df.sort_values('date_obj').groupby(['item', 'day_of_week', 'time_slot']).last()
+    dow_slot_recent = train_recent_dow[['lag_1', 'lag_2', 'lag_3', 'lag_7', 'rolling_mean_3', 'rolling_mean_7', 'rolling_mean_14', 'item_variance', 'dow_slot_rolling_4']].to_dict('index')
     
-    monthly_temp = df.groupby('month')['temperature_celsius'].mean().to_dict()
-    monthly_weather = df.groupby('month')['weather'].agg(lambda x: x.mode()[0]).to_dict()
-    monthly_season = df.groupby('month')['season'].agg(lambda x: x.mode()[0]).to_dict()
+    monthly_temp = train_df.groupby('month')['temperature_celsius'].mean().to_dict()
+    monthly_weather = train_df.groupby('month')['weather'].agg(lambda x: x.mode()[0]).to_dict()
+    monthly_season = train_df.groupby('month')['season'].agg(lambda x: x.mode()[0]).to_dict()
     
     lookups = {
         'hist_avg': hist_avg,
+        'item_slot_avg': item_slot_avg,
         'item_meal': item_meal_dict,
         'item_weather': item_weather_dict,
         'item_season': item_season_dict,
         'item_bridge': item_bridge_dict,
         'item_avg': item_avg,
+        'dow_slot_recent': dow_slot_recent,
         'latest_trend': latest_trend,
         'latest_lag7': latest_lag7,
         'latest_prev': latest_prev,
@@ -160,12 +184,12 @@ def extract_features(df):
     
     numeric_cols = [
         'time_slot', 'day_of_week', 'is_weekend', 'is_holiday', 'is_bridge_day', 
-        'month', 'temperature_celsius', 'is_peak_hour', 'is_exam_week', 
+        'month', 'day_of_month', 'temperature_celsius', 'is_peak_hour', 'is_exam_week', 
         'prev_qty', 'lag_1', 'lag_2', 'lag_3', 'rolling_mean_3', 'rolling_mean_7', 'rolling_mean_14', 'lag_7', 'momentum',
-        'item_variance', 'is_morning_break', 'is_lunch_break', 'is_afternoon_break', 
+        'item_variance', 'dow_slot_rolling_4', 'is_morning_break', 'is_lunch_break', 'is_afternoon_break', 
         'extreme_heat', 'is_social_peak', 'is_crowd_burst',
         'is_event_festival', 'exam_intensity', 'attendance_estimate',
-        'item_time_avg', 'item_meal_avg', 'item_bridge_avg',
+        'item_time_avg', 'item_slot_avg', 'item_meal_avg', 'item_weather_avg', 'item_season_avg', 'item_bridge_avg',
         'weekend_lunch', 'user_avg_qty',
         'time_slot_sin', 'time_slot_cos', 'day_of_week_sin', 'day_of_week_cos',
         'month_sin', 'month_cos'
@@ -196,44 +220,44 @@ def train_split_models(X, y, split_idx, model_end_idx):
     g1_cols = [f'item_{it}' for it in group1_items if f'item_{it}' in X_model.columns]
     mask_g1 = X_model[g1_cols].sum(axis=1) > 0
     
-    X_train = X_model.iloc[:split_idx]
-    y_train = y_model.iloc[:split_idx]
+    X_train = X_model
+    y_train = y_model
     
     mask_g1_train = X_train[g1_cols].sum(axis=1) > 0
 
     params_1 = {
-        "n_estimators": 600,
-        "max_depth": 11,
-        "learning_rate": 0.017903596614795746,
-        "num_leaves": 116,
-        "min_child_samples": 10,
-        "subsample": 0.8674424840356335,
-        "subsample_freq": 6,
-        "colsample_bytree": 0.9662520284301941,
-        "reg_alpha": 1.2088107341929515,
-        "reg_lambda": 0.03823277548596726,
+        "n_estimators": 355,
+        "max_depth": 5,
+        "learning_rate": 0.011824837300515489,
+        "num_leaves": 16,
+        "min_child_samples": 49,
+        "subsample": 0.836930782982317,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.7908935732869402,
+        "reg_alpha": 3.375760185841225,
+        "reg_lambda": 1.5200206088961272,
         "random_state": 42,
         "n_jobs": 1,
-        "verbose": 1,
+        "verbose": -1,
         "device_type": "gpu",
         "gpu_platform_id": 1,
         "gpu_device_id": 0
     }
 
     params_2 = {
-        "n_estimators": 1900,
-        "max_depth": 11,
-        "learning_rate": 0.03337919294971768,
-        "num_leaves": 125,
-        "min_child_samples": 10,
-        "subsample": 0.8309655086376062,
+        "n_estimators": 328,
+        "max_depth": 7,
+        "learning_rate": 0.010326104395164308,
+        "num_leaves": 55,
+        "min_child_samples": 30,
+        "subsample": 0.8445006886419552,
         "subsample_freq": 1,
-        "colsample_bytree": 0.9370465004286387,
-        "reg_alpha": 2.251953295895595,
-        "reg_lambda": 4.369122460386151,
+        "colsample_bytree": 0.6762936533748041,
+        "reg_alpha": 0.11378947730917255,
+        "reg_lambda": 5.201346969895703,
         "random_state": 42,
         "n_jobs": 1,
-        "verbose": 1,
+        "verbose": -1,
         "device_type": "gpu",
         "gpu_platform_id": 1,
         "gpu_device_id": 0
@@ -301,12 +325,23 @@ def get_forecast(target_date, df, model, feature_cols, lookups):
     items = df['item'].unique()
     time_slots = sorted(df['time_slot'].unique())
 
+    is_festival = 1 if target_date.day in [14, 15, 25, 26, 31] else 0
+    exam_int = 0.85 if month in [4, 5, 11, 12] else (0.4 if month in [3, 10] else 0.1)
+    att_est = 0.3 if is_weekend == 1 else (0.6 if exam_int > 0.6 else 0.95)
+    dow_slot_recent = lookups.get('dow_slot_recent', {})
+    item_slot_avg_map = lookups.get('item_slot_avg', {})
+
     res = {}
     for item in items:
         item_rows = []
         for t in time_slots:
             meal_type = get_meal_type(t)
             item_avg_qty = lookups['item_avg'].get(item, 1.0)
+            his_val = lookups['hist_avg'].get((item, day_of_week, t), item_avg_qty)
+            rec = dow_slot_recent.get((item, day_of_week, t), {})
+            r3 = rec.get('rolling_mean_3', lookups['latest_trend'].get((item, t), his_val))
+            r7 = rec.get('rolling_mean_7', r3)
+            mom = r3 - r7
 
             row = {
                 'time_slot': t,
@@ -315,6 +350,7 @@ def get_forecast(target_date, df, model, feature_cols, lookups):
                 'is_holiday': is_holiday,
                 'is_bridge_day': is_bridge_day,
                 'month': month,
+                'day_of_month': target_date.day,
                 'temperature_celsius': temp,
                 'is_peak_hour': 1 if t in [8, 9, 13, 14] else 0,
                 'is_exam_week': 0,
@@ -324,28 +360,29 @@ def get_forecast(target_date, df, model, feature_cols, lookups):
                 'is_afternoon_break': 1 if t == 16 else 0,
                 'extreme_heat': 1 if temp >= 35 else 0,
                 'is_social_peak': 1 if t >= 15 and is_weekend == 0 else 0,
-                'is_crowd_burst': 0,
+                'is_crowd_burst': 1 if mom > 15 else 0,
+                'is_event_festival': is_festival,
+                'exam_intensity': exam_int,
+                'attendance_estimate': att_est,
+                'prev_qty': rec.get('lag_1', lookups['latest_prev'].get((item, t), his_val)),
+                'lag_1': rec.get('lag_1', lookups['latest_lag1'].get((item, t), his_val)),
+                'lag_2': rec.get('lag_2', lookups['latest_lag2'].get((item, t), his_val)),
+                'lag_3': rec.get('lag_3', lookups['latest_lag3'].get((item, t), his_val)),
+                'item_time_avg': his_val,
+                'item_slot_avg': item_slot_avg_map.get((item, t), item_avg_qty),
+                'item_meal_avg': lookups['item_meal'].get((item, meal_type), item_avg_qty),
+                'item_weather_avg': lookups['item_weather'].get((item, weather), item_avg_qty),
+                'item_season_avg': lookups['item_season'].get((item, season), item_avg_qty),
+                'item_bridge_avg': lookups['item_bridge'].get((item, is_bridge_day), item_avg_qty),
+                'rolling_mean_3': r3,
+                'rolling_mean_7': r7,
+                'rolling_mean_14': rec.get('rolling_mean_14', lookups['latest_rolling14'].get((item, t), his_val)),
+                'item_variance': rec.get('item_variance', lookups['latest_item_variance'].get((item, t), 0)),
+                'dow_slot_rolling_4': rec.get('dow_slot_rolling_4', his_val),
+                'lag_7': rec.get('lag_7', lookups['latest_lag7'].get((item, t), his_val)),
+                'momentum': mom,
+                'weekend_lunch': is_weekend * (1 if meal_type == 'lunch' else 0),
             }
-
-            his_val = lookups['hist_avg'].get((item, day_of_week, t), item_avg_qty)
-            row['prev_qty'] = lookups['latest_prev'].get((item, t), his_val)
-            row['lag_1'] = lookups['latest_lag1'].get((item, t), his_val)
-            row['lag_2'] = lookups['latest_lag2'].get((item, t), his_val)
-            row['lag_3'] = lookups['latest_lag3'].get((item, t), his_val)
-            
-            row['item_time_avg'] = his_val
-            row['item_meal_avg'] = lookups['item_meal'].get((item, meal_type), item_avg_qty)
-            row['item_weather_avg'] = lookups['item_weather'].get((item, weather), item_avg_qty)
-            row['item_season_avg'] = lookups['item_season'].get((item, season), item_avg_qty)
-            row['item_bridge_avg'] = lookups['item_bridge'].get((item, is_bridge_day), item_avg_qty)
-
-            row['rolling_mean_3'] = lookups['latest_trend'].get((item, t), 0)
-            row['rolling_mean_7'] = lookups['latest_trend'].get((item, t), 0)
-            row['rolling_mean_14'] = lookups['latest_rolling14'].get((item, t), 0)
-            row['item_variance'] = lookups['latest_item_variance'].get((item, t), 0)
-            row['lag_7'] = lookups['latest_lag7'].get((item, t), 0)
-            row['momentum'] = 0
-            row['weekend_lunch'] = row['is_weekend'] * (1 if meal_type == 'lunch' else 0)
 
             row['time_slot_sin'] = np.sin(2 * np.pi * t / 24.0)
             row['time_slot_cos'] = np.cos(2 * np.pi * t / 24.0)
