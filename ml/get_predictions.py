@@ -42,6 +42,12 @@ def prepare_data(df):
     # Enforce Canteen Operating Hours (8 AM to 6 PM)
     df = df[(df['time_slot'] >= 8) & (df['time_slot'] < 18)]
     
+    df['temperature_celsius'] = pd.to_numeric(df['temperature_celsius'], errors='coerce').fillna(25.0)
+    df['quantity'] = pd.to_numeric(df['quantity'], errors='coerce').fillna(0)
+    df['is_holiday'] = pd.to_numeric(df['is_holiday'], errors='coerce').fillna(0).astype(int)
+    df['is_bridge_day'] = pd.to_numeric(df['is_bridge_day'], errors='coerce').fillna(0).astype(int)
+    df['is_exam_week'] = pd.to_numeric(df['is_exam_week'], errors='coerce').fillna(0).astype(int)
+
     df['day_of_week'] = df['date_obj'].dt.dayofweek
     df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
     df['month'] = df['date_obj'].dt.month
@@ -77,11 +83,8 @@ def prepare_data(df):
     df['attendance_estimate'] = df.apply(lambda r: 0.3 if r['is_weekend'] == 1 else (0.6 if r['exam_intensity'] > 0.6 else 0.95), axis=1)
     # -------------------------
 
-    # Chronologically split before building averages to prevent Data Leakage!
-    # True Forecasting cut: train up to Apr 20, test from Apr 21 onwards
-    cutoff_date = pd.to_datetime('20-05-2026', format='%d-%m-%Y')
-    split_idx_candidates = df[df['date_obj'] > cutoff_date].index
-    split_idx = split_idx_candidates[0] if len(split_idx_candidates) > 0 else len(df)
+    # Chronologically split (80%) before building averages to prevent Data Leakage
+    split_idx = max(1, int(len(df) * 0.8))
     
     train_df = df.iloc[:split_idx].copy()
     
@@ -144,9 +147,7 @@ def prepare_data(df):
         'user_avg_qty': train_df['quantity'].mean()
     }
 
-    model_cutoff = pd.to_datetime('31-05-2026', format='%d-%m-%Y')
-    model_end_idx_candidates = df[df['date_obj'] > model_cutoff].index
-    model_end_idx = model_end_idx_candidates[0] if len(model_end_idx_candidates) > 0 else len(df)
+    model_end_idx = max(1, int(len(df) * 0.9))
 
     return df, lookups, split_idx, model_end_idx
 

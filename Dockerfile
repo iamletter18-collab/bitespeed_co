@@ -2,7 +2,8 @@ FROM node:20-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    LGBM_DEVICE=cpu
+    LGBM_DEVICE=cpu \
+    TZ=Asia/Kolkata
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
