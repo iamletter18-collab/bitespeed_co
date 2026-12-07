@@ -19,6 +19,7 @@ global_feature_cols = None
 global_lookups = None
 last_training_time = 0
 is_training = False
+last_error = None
 
 def fetch_orders_from_db():
     try:
@@ -42,33 +43,44 @@ def fetch_orders_from_db():
         return pd.DataFrame()
 
 def load_data_and_model_if_exists():
-    global global_model, global_df, global_feature_cols, global_lookups
-    print("[SERVER] Connecting to DB to fetch orders...")
-    df = fetch_orders_from_db()
-    if df.empty:
-        print("[SERVER] Error: Could not fetch orders or empty DB.")
-        return False
+    global global_model, global_df, global_feature_cols, global_lookups, last_error
+    try:
+        print("[SERVER] Connecting to DB to fetch orders...")
+        df = fetch_orders_from_db()
+        if df.empty:
+            last_error = "fetch_orders_from_db returned empty DataFrame"
+            print("[SERVER] Error: Could not fetch orders or empty DB.")
+            return False
 
-    print("[SERVER] Preparing Data...")
-    df, lookups, split_idx, model_end_idx = prepare_data(df)
-    
-    print("[SERVER] Extracting Features...")
-    X, y, feature_cols, encoded_cat_cols = extract_features(df)
-    
-    global_df = df
-    global_feature_cols = feature_cols
-    global_lookups = lookups
-    
-    model_path = os.path.join(os.path.dirname(__file__), "lightgbm_model.joblib")
-    if os.path.exists(model_path):
-        print("[SERVER] Found existing model file. Loading...")
-        import joblib
-        model = joblib.load(model_path)
+        print("[SERVER] Preparing Data...")
+        df, lookups, split_idx, model_end_idx = prepare_data(df)
         
-        global_model = model
-        return True
+        print("[SERVER] Extracting Features...")
+        X, y, feature_cols, encoded_cat_cols = extract_features(df)
         
-    return False
+        global_df = df
+        global_feature_cols = feature_cols
+        global_lookups = lookups
+        
+        model_path = os.path.join(os.path.dirname(__file__), "lightgbm_model.joblib")
+        if os.path.exists(model_path):
+            print("[SERVER] Found existing model file. Loading...")
+            import joblib
+            try:
+                model = joblib.load(model_path)
+                global_model = model
+                last_error = None
+                return True
+            except Exception as load_err:
+                last_error = f"joblib.load failed: {load_err}"
+                print(f"[SERVER] Existing model failed to load ({load_err}); will retrain...")
+                return False
+            
+        return False
+    except Exception as e:
+        last_error = f"load_data_and_model_if_exists error: {e}"
+        print(f"[SERVER] Error in load_data_and_model_if_exists: {e}")
+        return False
 
 def train_and_load_model():
     global global_model, global_df, global_feature_cols, global_lookups, last_training_time, is_training
@@ -153,21 +165,24 @@ def get_ml_settings():
 def background_trainer():
     global last_training_time
     while True:
-        time.sleep(15 if global_model is None else 60)
-        if global_model is None and not is_training:
-            print("[SERVER] Model not loaded yet. Retrying load_data_and_model_if_exists...")
-            if not load_data_and_model_if_exists():
-                train_and_load_model()
-            continue
+        try:
+            time.sleep(15 if global_model is None else 60)
+            if global_model is None and not is_training:
+                print("[SERVER] Model not loaded yet. Retrying load_data_and_model_if_exists...")
+                if not load_data_and_model_if_exists():
+                    train_and_load_model()
+                continue
 
-        settings = get_ml_settings()
-        if not settings.get('auto_train', False):
-            continue
-            
-        # Retrain every 2 hours (7200 seconds)
-        if time.time() - last_training_time >= 7200:
-            print("[SERVER] 2 hours elapsed. Initiating background retraining (auto_train is ON)...")
-            train_and_load_model()
+            settings = get_ml_settings()
+            if not settings.get('auto_train', False):
+                continue
+                
+            # Retrain every 2 hours (7200 seconds)
+            if time.time() - last_training_time >= 7200:
+                print("[SERVER] 2 hours elapsed. Initiating background retraining (auto_train is ON)...")
+                train_and_load_model()
+        except Exception as e:
+            print(f"[SERVER] Error in background_trainer loop: {e}")
 
 class ModelRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -188,7 +203,7 @@ class ModelRequestHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
-            self.wfile.write(json.dumps({'is_training': is_training, 'progress': progress}).encode('utf-8'))
+            self.wfile.write(json.dumps({'is_training': is_training, 'progress': progress, 'model_loaded': global_model is not None, 'last_error': last_error}).encode('utf-8'))
             return
         elif parsed_url.path == '/stats':
             stats = {}
