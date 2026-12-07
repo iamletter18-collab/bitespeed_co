@@ -1100,6 +1100,14 @@ app.get('/api/events', (req, res) => {
         res.end();
     });
 });
+const FRONTEND_DIST = path.join(__dirname, '../frontend/dist');
+if (fs.existsSync(FRONTEND_DIST)) {
+    app.use(express.static(FRONTEND_DIST));
+    app.get(/^(?!\/api).*/, (req, res) => {
+        res.sendFile(path.join(FRONTEND_DIST, 'index.html'));
+    });
+}
+
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server is running on port ${PORT}`);
 });

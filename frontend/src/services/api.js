@@ -2,9 +2,9 @@ import axios from 'axios';
 
 let savedUrl = localStorage.getItem('bitespeed_server_url');
 const envApiUrl = import.meta.env.VITE_API_URL;
-const isLocalWeb = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && !window.Capacitor?.isNativePlatform?.();
+const isNative = typeof window !== 'undefined' && !!window.Capacitor?.isNativePlatform?.();
 
-let BASE_URL = envApiUrl || savedUrl || (isLocalWeb ? '/api' : 'https://nondefensible-helminthological-tennie.ngrok-free.dev');
+let BASE_URL = envApiUrl || savedUrl || (!isNative ? '/api' : 'https://nondefensible-helminthological-tennie.ngrok-free.dev');
 if (BASE_URL !== '/api' && !BASE_URL.endsWith('/api')) BASE_URL += '/api';
 // Pass this header for all requests to bypass the Localtunnel IP reminder screen automatically
 axios.defaults.headers.common['Bypass-Tunnel-Reminder'] = 'true';
