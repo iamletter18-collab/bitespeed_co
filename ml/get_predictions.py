@@ -83,8 +83,11 @@ def prepare_data(df):
     df['attendance_estimate'] = df.apply(lambda r: 0.3 if r['is_weekend'] == 1 else (0.6 if r['exam_intensity'] > 0.6 else 0.95), axis=1)
     # -------------------------
 
-    # Chronologically split (80%) before building averages to prevent Data Leakage
-    split_idx = max(1, int(len(df) * 0.8))
+    # Cap ML training data at Dec 5, 2026 (so Dec 6-31 remain out-of-sample)
+    train_cutoff = pd.to_datetime('05-12-2026', format='%d-%m-%Y')
+    cutoff_candidates = df[df['date_obj'] > train_cutoff].index
+    dec5_end_idx = cutoff_candidates[0] if len(cutoff_candidates) > 0 else len(df)
+    split_idx = max(1, int(dec5_end_idx * 0.8))
     
     train_df = df.iloc[:split_idx].copy()
     
@@ -147,7 +150,7 @@ def prepare_data(df):
         'user_avg_qty': train_df['quantity'].mean()
     }
 
-    model_end_idx = max(1, int(len(df) * 0.9))
+    model_end_idx = max(1, dec5_end_idx)
 
     return df, lookups, split_idx, model_end_idx
 
