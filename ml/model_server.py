@@ -170,6 +170,14 @@ def get_ml_settings():
     except Exception:
         return {"auto_train": False, "auto_optuna": False}
 
+def get_management_settings():
+    try:
+        mgmt_path = os.path.join(os.path.dirname(__file__), '..', 'backend', 'management_settings.json')
+        with open(mgmt_path, 'r') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
 def background_trainer():
     global last_training_time
     while True:
@@ -277,7 +285,8 @@ class ModelRequestHandler(BaseHTTPRequestHandler):
                     target_actual = {}
                     target_actual_hourly = {}
 
-                pred_dict = get_forecast(target_date, global_df, (global_model), global_feature_cols, global_lookups)
+                mgmt_settings = get_management_settings() if not is_past_date else None
+                pred_dict = get_forecast(target_date, global_df, (global_model), global_feature_cols, global_lookups, settings=mgmt_settings)
                 
                 unique_items = global_df['item'].unique()
                 demand_list = []
@@ -355,9 +364,10 @@ class ModelRequestHandler(BaseHTTPRequestHandler):
 
                 today_target = datetime.now()
                 tomorrow_target = today_target + timedelta(days=1)
+                mgmt_settings = get_management_settings()
 
-                today_pred = get_forecast(today_target, df, models, feature_cols, lookups)
-                tomorrow_pred = get_forecast(tomorrow_target, df, models, feature_cols, lookups)
+                today_pred = get_forecast(today_target, df, models, feature_cols, lookups, settings=mgmt_settings)
+                tomorrow_pred = get_forecast(tomorrow_target, df, models, feature_cols, lookups, settings=mgmt_settings)
 
                 unique_items = df['item'].unique()
 

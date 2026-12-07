@@ -297,16 +297,21 @@ def build_model(X, y, feature_cols, split_idx, model_end_idx):
     train_split_models(X, y, split_idx, model_end_idx)
     return joblib.load('lightgbm_model.joblib')
 
-def get_forecast(target_date, df, model, feature_cols, lookups):
+def get_forecast(target_date, df, model, feature_cols, lookups, settings=None):
     month = target_date.month
     day_of_week = target_date.weekday()
     is_weekend = 1 if day_of_week >= 5 else 0
 
     holidays = ['01-01', '14-01', '26-01', '30-03', '03-04', '14-04', '01-05', '15-08', '02-10', '25-12']
-    bridge_days = ['02-01', '23-01', '27-03', '02-04', '13-04', '30-04']
+    bridge_days = ['02-01', '23-01', '27-03', '02-04', '13-04', '30-04', '14-08', '24-12']
 
     is_holiday = 1 if target_date.strftime('%d-%m') in holidays else 0
     is_bridge_day = 1 if target_date.strftime('%d-%m') in bridge_days else 0
+    is_exam_week = 0
+    if settings:
+        is_holiday = 1 if (is_holiday or int(settings.get('is_holiday', 0)) == 1) else 0
+        is_bridge_day = 1 if (is_bridge_day or int(settings.get('is_bridge_day', 0)) == 1) else 0
+        is_exam_week = int(settings.get('is_exam_week', 0))
 
     # Ensure 0 predictions for holidays and weekends (Sunday=6, Saturday=5)
     if is_weekend == 1 or is_holiday == 1:
@@ -321,6 +326,11 @@ def get_forecast(target_date, df, model, feature_cols, lookups):
     temp = lookups['m_temp'].get(month, 25.0)
     weather = lookups['m_weath'].get(month, 'sunny')
     season = lookups['m_seas'].get(month, 'winter')
+    if settings:
+        if settings.get('weather'):
+            weather = settings['weather']
+        if settings.get('temperature_celsius') is not None:
+            temp = float(settings['temperature_celsius'])
 
     items = df['item'].unique()
     time_slots = sorted(df['time_slot'].unique())
@@ -353,7 +363,7 @@ def get_forecast(target_date, df, model, feature_cols, lookups):
                 'day_of_month': target_date.day,
                 'temperature_celsius': temp,
                 'is_peak_hour': 1 if t in [8, 9, 13, 14] else 0,
-                'is_exam_week': 0,
+                'is_exam_week': is_exam_week,
                 'user_avg_qty': lookups['user_avg_qty'] if 'user_avg_qty' in lookups else 30.0,
                 'is_morning_break': 1 if t == 11 else 0,
                 'is_lunch_break': 1 if t in [13, 14] else 0,
