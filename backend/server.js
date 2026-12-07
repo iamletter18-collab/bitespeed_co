@@ -6,19 +6,27 @@ const { exec } = require('child_process');
 const { Pool } = require('pg');
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
 
-const pool = new Pool({
-  user: process.env.PGUSER || 'postgres',
-  host: process.env.PGHOST || 'localhost',
-  database: process.env.PGDATABASE || 'bitespeed',
-  password: process.env.PGPASSWORD || 'admin',
-  port: process.env.PGPORT || 5432,
-  ssl: false
-});
+const useSSL = process.env.PGSSL === 'true';
+const pool = new Pool(
+  process.env.DATABASE_URL
+    ? {
+        connectionString: process.env.DATABASE_URL,
+        ssl: useSSL ? { rejectUnauthorized: false } : false
+      }
+    : {
+        user: process.env.PGUSER || 'postgres',
+        host: process.env.PGHOST || 'localhost',
+        database: process.env.PGDATABASE || 'bitespeed',
+        password: process.env.PGPASSWORD || 'admin',
+        port: process.env.PGPORT || 5432,
+        ssl: useSSL ? { rejectUnauthorized: false } : false
+      }
+);
 
 const MANAGEMENT_SETTINGS_FILE = path.join(__dirname, 'management_settings.json');
 
@@ -31,7 +39,11 @@ const defaultSettings = {
     is_exam_week: 0
 };
 
-const PYTHON_EXEC = "C:/Python313/python.exe";
+const PYTHON_EXEC = process.env.PYTHON_EXEC || (
+    process.platform === 'win32' && fs.existsSync('C:/Python313/python.exe')
+        ? 'C:/Python313/python.exe'
+        : 'python3'
+);
 const SCRIPT_PATH = path.join(__dirname, '../ml/get_predictions.py');
 
 if (!fs.existsSync(MANAGEMENT_SETTINGS_FILE)) fs.writeFileSync(MANAGEMENT_SETTINGS_FILE, JSON.stringify(defaultSettings, null, 2));
@@ -143,9 +155,13 @@ app.post('/api/logout', (req, res) => {
 
 // Helper for making requests to Python Model Server
 const http = require('http');
-const fetchPrediction = (path) => {
+const https = require('https');
+const ML_SERVER_URL = (process.env.ML_SERVER_URL || 'http://localhost:5001').replace(/\/+$/, '');
+const fetchPrediction = (reqPath) => {
     return new Promise((resolve, reject) => {
-        http.get(`http://localhost:5001${path}`, (res) => {
+        const targetUrl = `${ML_SERVER_URL}${reqPath}`;
+        const client = targetUrl.startsWith('https://') ? https : http;
+        client.get(targetUrl, (res) => {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => {

@@ -235,13 +235,30 @@ def train_split_models(X, y, split_idx, model_end_idx):
         "gpu_device_id": 0
     }
 
+    def _fit_with_fallback(params, X_tr, y_tr, label):
+        if os.environ.get("LGBM_DEVICE", "auto").lower() == "cpu":
+            cpu_params = {k: v for k, v in params.items() if k not in ("device_type", "gpu_platform_id", "gpu_device_id")}
+            cpu_params["n_jobs"] = -1
+            m = LGBMRegressor(**cpu_params)
+            m.fit(X_tr, y_tr)
+            return m
+        try:
+            m = LGBMRegressor(**params)
+            m.fit(X_tr, y_tr)
+            return m
+        except Exception as gpu_err:
+            print(f"[WARN] {label} GPU training failed ({gpu_err}); falling back to CPU...")
+            cpu_params = {k: v for k, v in params.items() if k not in ("device_type", "gpu_platform_id", "gpu_device_id")}
+            cpu_params["n_jobs"] = -1
+            m = LGBMRegressor(**cpu_params)
+            m.fit(X_tr, y_tr)
+            return m
+
     print("[INFO] Training Model 1...")
-    model_1 = LGBMRegressor(**params_1)
-    model_1.fit(X_train[mask_g1_train], y_train[mask_g1_train])
-    
+    model_1 = _fit_with_fallback(params_1, X_train[mask_g1_train], y_train[mask_g1_train], "Model 1")
+
     print("[INFO] Training Model 2...")
-    model_2 = LGBMRegressor(**params_2)
-    model_2.fit(X_train[~mask_g1_train], y_train[~mask_g1_train])
+    model_2 = _fit_with_fallback(params_2, X_train[~mask_g1_train], y_train[~mask_g1_train], "Model 2")
     
     # Save as a dict
     models = {'model_1': model_1, 'model_2': model_2, 'group1_items': group1_items}

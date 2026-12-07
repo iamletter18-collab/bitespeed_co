@@ -22,13 +22,19 @@ is_training = False
 
 def fetch_orders_from_db():
     try:
-        user = os.environ.get('PGUSER', 'postgres')
-        password = os.environ.get('PGPASSWORD', 'admin')
-        host = os.environ.get('PGHOST', 'localhost')
-        port = os.environ.get('PGPORT', '5432')
-        database = os.environ.get('PGDATABASE', 'bitespeed')
-        
-        engine = create_engine(f'postgresql://{user}:{password}@{host}:{port}/{database}')
+        database_url = os.environ.get('DATABASE_URL')
+        if database_url:
+            if database_url.startswith('postgres://'):
+                database_url = database_url.replace('postgres://', 'postgresql://', 1)
+            engine = create_engine(database_url)
+        else:
+            user = os.environ.get('PGUSER', 'postgres')
+            password = os.environ.get('PGPASSWORD', 'admin')
+            host = os.environ.get('PGHOST', 'localhost')
+            port = os.environ.get('PGPORT', '5432')
+            database = os.environ.get('PGDATABASE', 'bitespeed')
+            engine = create_engine(f'postgresql://{user}:{password}@{host}:{port}/{database}')
+
         df = pd.read_sql('SELECT * FROM orders WHERE quantity > 0', engine)
         return df
     except Exception as e:
@@ -299,7 +305,8 @@ class ModelRequestHandler(BaseHTTPRequestHandler):
 
                 try:
                     import requests
-                    live_orders = requests.get('http://localhost:5000/api/admin/today_orders', timeout=2).json()
+                    backend_url = os.environ.get('BACKEND_URL', 'http://localhost:5000').rstrip('/')
+                    live_orders = requests.get(f'{backend_url}/api/admin/today_orders', timeout=2).json()
                     if isinstance(live_orders, list):
                         today_actual = {}
                         today_actual_hourly = {}
@@ -421,9 +428,10 @@ if __name__ == '__main__':
     threading.Thread(target=startup_worker, daemon=True).start()
     threading.Thread(target=background_trainer, daemon=True).start()
     
-    server_address = ('', 5001)
+    port = int(os.environ.get('PORT', 5001))
+    server_address = ('', port)
     httpd = HTTPServer(server_address, ModelRequestHandler)
-    print("[SERVER] HTTP Model Server running on port 5001...")
+    print(f"[SERVER] HTTP Model Server running on port {port}...")
     httpd.serve_forever()
 
 
