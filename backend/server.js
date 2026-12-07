@@ -689,6 +689,7 @@ app.get('/api/admin/menu_intelligence', async (req, res) => {
 
         const trending = [];
         const declining = [];
+        const momentumList = [];
         let fastestGrowing = { item: 'N/A', growth: -Infinity };
         let mostProfitable = { item: 'N/A', profit: -Infinity };
 
@@ -696,13 +697,17 @@ app.get('/api/admin/menu_intelligence', async (req, res) => {
             const stats = itemStats[item];
             const avg7 = stats.last7Days / 7;
             const avg30 = stats.last30Days / 30;
+            const momentum = avg30 > 0 ? (avg7 - avg30) / avg30 : 0;
+            if (stats.last30Days > 0) {
+                momentumList.push({ item, momentum });
+            }
 
-            // Trending: 7-day average is > 20% higher than 30-day average, and volume > 0
-            if (avg7 > avg30 * 1.2 && stats.last7Days > 0) {
+            // Trending: 7-day average is > 5% higher than 30-day average, and volume > 0
+            if (avg7 > avg30 * 1.05 && stats.last7Days > 0) {
                 trending.push(item);
             }
-            // Declining: 7-day average is < 20% lower than 30-day average
-            else if (avg7 < avg30 * 0.8 && stats.last30Days > 0) {
+            // Declining: 7-day average is < 5% lower than 30-day average
+            else if (avg7 < avg30 * 0.95 && stats.last30Days > 0) {
                 declining.push(item);
             }
 
@@ -724,6 +729,14 @@ app.get('/api/admin/menu_intelligence', async (req, res) => {
                 mostProfitable = { item, profit };
             }
         });
+
+        momentumList.sort((a, b) => b.momentum - a.momentum);
+        if (trending.length === 0 && momentumList.length > 0) {
+            trending.push(...momentumList.slice(0, 2).filter(m => m.momentum >= 0).map(m => m.item));
+        }
+        if (declining.length === 0 && momentumList.length > 0) {
+            declining.push(...momentumList.slice(-2).reverse().filter(m => m.momentum < 0).map(m => m.item));
+        }
 
         res.status(200).json({
             trending: trending.length > 0 ? trending : ['No significant trends'],
@@ -1003,7 +1016,7 @@ app.get('/api/admin/blocked_users', async (req, res) => {
 
 app.get('/api/admin/rejected_users', async (req, res) => {
     try {
-        const result = await pool.query('SELECT username, reject_count as count, timestamp FROM rejected_users');
+        const result = await pool.query('SELECT username, reject_count as count, timestamp FROM rejected_users WHERE timestamp > 0');
         res.status(200).json(result.rows.map(row => ({
             username: row.username,
             count: parseInt(row.count, 10),

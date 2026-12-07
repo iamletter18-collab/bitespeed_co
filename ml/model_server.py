@@ -153,7 +153,13 @@ def get_ml_settings():
 def background_trainer():
     global last_training_time
     while True:
-        time.sleep(60) # Check every minute
+        time.sleep(15 if global_model is None else 60)
+        if global_model is None and not is_training:
+            print("[SERVER] Model not loaded yet. Retrying load_data_and_model_if_exists...")
+            if not load_data_and_model_if_exists():
+                train_and_load_model()
+            continue
+
         settings = get_ml_settings()
         if not settings.get('auto_train', False):
             continue
