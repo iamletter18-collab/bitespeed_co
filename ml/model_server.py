@@ -22,23 +22,30 @@ is_training = False
 last_error = None
 
 def fetch_orders_from_db():
+    global last_error
     try:
+        import psycopg2
         database_url = os.environ.get('DATABASE_URL')
         if database_url:
-            if database_url.startswith('postgres://'):
-                database_url = database_url.replace('postgres://', 'postgresql://', 1)
-            engine = create_engine(database_url)
+            conn = psycopg2.connect(database_url)
         else:
-            user = os.environ.get('PGUSER', 'postgres')
-            password = os.environ.get('PGPASSWORD', 'admin')
-            host = os.environ.get('PGHOST', 'localhost')
-            port = os.environ.get('PGPORT', '5432')
-            database = os.environ.get('PGDATABASE', 'bitespeed')
-            engine = create_engine(f'postgresql://{user}:{password}@{host}:{port}/{database}')
-
-        df = pd.read_sql('SELECT * FROM orders WHERE quantity > 0', engine)
-        return df
+            conn = psycopg2.connect(
+                user=os.environ.get('PGUSER', 'postgres'),
+                password=os.environ.get('PGPASSWORD', 'admin'),
+                host=os.environ.get('PGHOST', 'localhost'),
+                port=os.environ.get('PGPORT', '5432'),
+                dbname=os.environ.get('PGDATABASE', 'bitespeed')
+            )
+        try:
+            with conn.cursor() as cur:
+                cur.execute('SELECT * FROM orders WHERE quantity > 0')
+                rows = cur.fetchall()
+                cols = [desc[0] for desc in cur.description]
+            return pd.DataFrame(rows, columns=cols)
+        finally:
+            conn.close()
     except Exception as e:
+        last_error = f"DB fetch error: {e}"
         print(f"[SERVER] Error fetching from DB: {e}")
         return pd.DataFrame()
 
@@ -48,7 +55,8 @@ def load_data_and_model_if_exists():
         print("[SERVER] Connecting to DB to fetch orders...")
         df = fetch_orders_from_db()
         if df.empty:
-            last_error = "fetch_orders_from_db returned empty DataFrame"
+            if not last_error:
+                last_error = "fetch_orders_from_db returned empty DataFrame"
             print("[SERVER] Error: Could not fetch orders or empty DB.")
             return False
 
