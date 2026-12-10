@@ -152,6 +152,15 @@ app.use((req, res, next) => {
     next();
 });
 
+app.get('/api/health', async (req, res) => {
+    try {
+        await pool.query('SELECT 1');
+        res.status(200).json({ status: 'online', timestamp: Math.floor(Date.now() / 1000) });
+    } catch (error) {
+        res.status(503).json({ status: 'offline', error: error.message });
+    }
+});
+
 app.post('/api/logout', (req, res) => {
     res.status(200).json({ message: 'Logged out successfully' });
 });

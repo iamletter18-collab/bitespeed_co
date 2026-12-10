@@ -21,12 +21,14 @@ const Auth = ({ onLogin }) => {
   const checkConnection = async () => {
     setServerStatus((current) => (current === 'online' ? current : 'checking'));
     try {
-      const res = await fetch(`${getApiUrl()}/demand`, {
-        headers: {
-          'Bypass-Tunnel-Reminder': 'true',
-          'ngrok-skip-browser-warning': 'true',
-        },
-      });
+      const headers = {
+        'Bypass-Tunnel-Reminder': 'true',
+        'ngrok-skip-browser-warning': 'true',
+      };
+      let res = await fetch(`${getApiUrl()}/health`, { headers });
+      if (res.status === 404) {
+        res = await fetch(`${getApiUrl()}/admin/settings`, { headers });
+      }
       setServerStatus(res.ok || res.status === 202 ? 'online' : 'offline');
     } catch {
       setServerStatus('offline');

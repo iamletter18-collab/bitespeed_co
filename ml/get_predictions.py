@@ -410,10 +410,6 @@ def get_forecast(target_date, df, model, feature_cols, lookups, settings=None):
             item_rows.append(row)
 
         X_pred = pd.DataFrame(item_rows)
-        for c in feature_cols:
-            if c not in X_pred.columns:
-                X_pred[c] = 0
-        X_pred = X_pred[feature_cols]
 
         if hasattr(model, 'keys') and 'model_1' in model:
             if item in model['group1_items']:
@@ -422,6 +418,12 @@ def get_forecast(target_date, df, model, feature_cols, lookups, settings=None):
                 target_model = model['model_2']
         else:
             target_model = model
+
+        expected_cols = list(getattr(target_model, 'feature_name_', None) or feature_cols)
+        for c in expected_cols:
+            if c not in X_pred.columns:
+                X_pred[c] = 0
+        X_pred = X_pred[expected_cols]
 
         preds = np.round(target_model.predict(X_pred)).clip(min=0)
         
