@@ -336,3 +336,30 @@ export const subscribeToModelUpdates = (callback) => {
     });
     return () => eventSource.close();
 };
+
+export const submitFeedback = async (payload) => {
+    try {
+        const response = await axios.post(`${BASE_URL}/feedback`, payload);
+        return response.data;
+    } catch (error) {
+        throw error.response?.data || { error: 'Failed to submit feedback' };
+    }
+};
+
+export const getUserFeedback = async (username) => {
+    try {
+        const response = await axios.get(`${BASE_URL}/feedback/user/${encodeURIComponent(username)}`);
+        return response.data;
+    } catch (error) {
+        throw error.response?.data || { error: 'Failed to fetch user feedback' };
+    }
+};
+
+export const getAdminFeedback = async () => {
+    try {
+        const response = await axios.get(`${BASE_URL}/admin/feedback`);
+        return response.data;
+    } catch (error) {
+        throw error.response?.data || { error: 'Failed to fetch feedbacks' };
+    }
+};

@@ -6,16 +6,18 @@ import {
   Clock,
   History,
   LogOut,
+  MessageSquare,
   Minus,
   Plus,
   Receipt,
   RefreshCw,
   ShoppingBag,
+  Star,
   X,
 } from 'lucide-react';
 import iconImg from '../assets/icon.png';
-import { MENU_ITEMS } from './data/items';
-import { submitOrder, setApiUser, getHistory, logoutUser } from './services/api';
+import { MENU_ITEMS, PRICES } from './data/items';
+import { submitOrder, setApiUser, getHistory, logoutUser, submitFeedback, getUserFeedback } from './services/api';
 import Auth from './components/Auth';
 import Dashboard from './components/Dashboard';
 import AdminDashboard from './components/AdminDashboard';
@@ -99,6 +101,13 @@ const BookingInterface = ({ onLogout, username }) => {
   const [startX, setStartX] = useState(0);
   const [offerApplied, setOfferApplied] = useState(false);
   const [showTrayPopup, setShowTrayPopup] = useState(false);
+  const [userSystemFeedbacks, setUserSystemFeedbacks] = useState([]);
+  const [systemRating, setSystemRating] = useState(5);
+  const [systemComment, setSystemComment] = useState('');
+  const [submittingSystemFb, setSubmittingSystemFb] = useState(false);
+  const [orderRatingDrafts, setOrderRatingDrafts] = useState({});
+  const [editingOrderKey, setEditingOrderKey] = useState(null);
+  const [savingOrderKey, setSavingOrderKey] = useState(null);
 
   const hourOfDay = new Date().getHours();
   const isLive = hourOfDay >= 8 && hourOfDay < 18;
@@ -144,6 +153,125 @@ const BookingInterface = ({ onLogout, username }) => {
       if (!silent) setLoadingHistory(false);
     }
   }, [username]);
+
+  const fetchMyFeedback = useCallback(async () => {
+    try {
+      const res = await getUserFeedback(username);
+      setUserSystemFeedbacks(Array.isArray(res?.systemFeedbacks) ? res.systemFeedbacks : []);
+    } catch {
+      // ignore silent fetch failure
+    }
+  }, [username]);
+
+  const clusteredHistory = useMemo(() => {
+    const groups = new Map();
+    historyData.forEach((order) => {
+      const ts = Number(order.timestamp) || 0;
+      const key = `${ts}_${order.is_prebooking ? 1 : 0}_${order.prebooking_datetime || 0}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          timestamp: ts,
+          is_prebooking: Boolean(order.is_prebooking),
+          prebooking_datetime: order.prebooking_datetime || null,
+          time_slot: order.time_slot,
+          items: [],
+          totalQuantity: 0,
+          subtotal: 0,
+          order_rating: order.order_rating || null,
+          order_feedback_comment: order.order_feedback_comment || '',
+        });
+      }
+      const group = groups.get(key);
+      const unitPrice = PRICES[String(order.item || '').toLowerCase()] || 0;
+      const qty = Number(order.quantity) || 0;
+      group.items.push({ ...order, unitPrice, lineTotal: unitPrice * qty });
+      group.totalQuantity += qty;
+      group.subtotal += unitPrice * qty;
+      if (order.order_rating && !group.order_rating) {
+        group.order_rating = order.order_rating;
+        group.order_feedback_comment = order.order_feedback_comment || '';
+      }
+    });
+
+    return Array.from(groups.values())
+      .map((group) => {
+        const discountAmt = group.is_prebooking ? Math.round(group.subtotal * 0.05) : 0;
+        const statuses = group.items.map((it) => it.status || 'pending');
+        let overallStatus = 'delivered';
+        if (statuses.includes('pending')) overallStatus = 'pending';
+        else if (statuses.includes('preparing')) overallStatus = 'preparing';
+        else if (statuses.includes('ready')) overallStatus = 'ready';
+        return {
+          ...group,
+          discount: discountAmt,
+          totalAmount: Math.max(0, group.subtotal - discountAmt),
+          overallStatus,
+        };
+      })
+      .sort((a, b) => b.timestamp - a.timestamp);
+  }, [historyData]);
+
+  const handleSaveOrderFeedback = async (group) => {
+    const draft = orderRatingDrafts[group.key] || {
+      rating: group.order_rating || 5,
+      comment: group.order_feedback_comment || '',
+    };
+    if (!draft.rating || draft.rating < 1 || draft.rating > 5) {
+      showToast('Select a rating from 1 to 5 stars.');
+      return;
+    }
+    setSavingOrderKey(group.key);
+    try {
+      const itemsSummary = group.items.map((it) => `${it.quantity}x ${it.item}`).join(', ');
+      await submitFeedback({
+        username,
+        feedback_type: 'order',
+        order_timestamp: group.timestamp,
+        order_items: itemsSummary,
+        rating: draft.rating,
+        comment: draft.comment || '',
+      });
+      showToast('Order rating saved.');
+      setEditingOrderKey(null);
+      await fetchHistory(true);
+    } catch (err) {
+      showToast(err?.error || 'Could not save order rating.');
+    } finally {
+      setSavingOrderKey(null);
+    }
+  };
+
+  const handleSubmitSystemFeedback = async (event) => {
+    event.preventDefault();
+    if (!systemRating || systemRating < 1 || systemRating > 5) {
+      showToast('Please select a star rating.');
+      return;
+    }
+    setSubmittingSystemFb(true);
+    try {
+      await submitFeedback({
+        username,
+        feedback_type: 'system',
+        rating: systemRating,
+        comment: systemComment.trim(),
+      });
+      setSystemComment('');
+      setSystemRating(5);
+      showToast('Thank you for your system feedback!');
+      await fetchMyFeedback();
+    } catch (err) {
+      showToast(err?.error || 'Failed to submit feedback.');
+    } finally {
+      setSubmittingSystemFb(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeMobileView === 'feedback') {
+      fetchMyFeedback();
+    }
+  }, [activeMobileView, fetchMyFeedback]);
 
   useEffect(() => {
     if (activeMobileView !== 'orders') return undefined;
@@ -501,60 +629,290 @@ const BookingInterface = ({ onLogout, username }) => {
       )}
 
       {activeMobileView === 'orders' && (
-        <main className="mx-auto max-w-md pt-24 pb-32 px-4 animate-in fade-in duration-500 relative z-10">
-          <div className="glass-card p-6 border-t-4 border-[var(--primary)] shadow-2xl rounded-[32px]">
-            <h2 className="font-['Righteous'] text-3xl mb-6 text-[var(--on-surface)] flex items-center justify-center gap-3">
-              <History size={28} className="text-[var(--primary)]" />
-              History
-            </h2>
+        <main className="mx-auto max-w-2xl pt-24 pb-32 px-4 animate-in fade-in duration-500 relative z-10">
+          <div className="glass-card p-5 sm:p-6 border-t-4 border-[var(--primary)] shadow-2xl rounded-[32px]">
+            <div className="flex items-center justify-between gap-3 mb-6">
+              <h2 className="font-['Righteous'] text-2xl sm:text-3xl text-[var(--on-surface)] flex items-center gap-3">
+                <History size={26} className="text-[var(--primary)]" />
+                Order History
+              </h2>
+              <button className="cn-button cn-button-secondary" onClick={() => fetchHistory(false)} type="button">
+                <RefreshCw size={15} />
+                Refresh
+              </button>
+            </div>
             {loadingHistory ? (
               <div className="text-center py-12 text-[var(--on-surface-variant)] animate-pulse">
                 <div className="inline-block w-12 h-12 rounded-full border-4 border-[var(--primary)] border-t-transparent animate-spin mb-4"></div>
                 <p>Loading your past orders...</p>
               </div>
-            ) : historyData.length === 0 ? (
+            ) : clusteredHistory.length === 0 ? (
               <div className="text-center py-12 text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] rounded-3xl border border-dashed border-[var(--outline-variant)]">
                 <Receipt size={48} className="mx-auto mb-4 opacity-50" />
                 <p className="text-lg font-bold mb-2">No orders yet</p>
                 <p className="opacity-70 text-sm">When you place an order, it will appear here.</p>
               </div>
             ) : (
-              <div className="space-y-4">
-                {historyData.map((order, i) => (
-                  <div key={`${order.timestamp}_${order.item}_${i}`} className="bg-white/80 backdrop-blur-sm p-4 rounded-[20px] border border-white/60 shadow-[0_4px_20px_rgba(0,0,0,0.05)] hover:shadow-[0_8px_30px_rgba(0,0,0,0.1)] transition-all relative overflow-hidden flex flex-col gap-3">
-                    <div className={`absolute top-0 left-0 w-full h-1 ${
-                      order.status === 'pending' ? 'bg-yellow-400' :
-                      order.status === 'preparing' ? 'bg-blue-400' :
-                      order.status === 'ready' ? 'bg-emerald-400' :
-                      'bg-gray-400'
-                    }`}></div>
-                    
-                    <div className="flex justify-between items-start mt-1">
-                      <div className="flex flex-col">
-                        <span className="font-['Righteous'] text-xl text-slate-800 tracking-wide">{order.item}</span>
-                        <span className="text-xs text-slate-500 font-semibold mt-0.5"><Clock size={12} className="inline mr-1 mb-0.5"/> {order.timestamp ? new Date(order.timestamp * 1000).toLocaleString() : 'Just now'}</span>
+              <div className="space-y-5">
+                {clusteredHistory.map((group) => {
+                  const isEditing = editingOrderKey === group.key || !group.order_rating;
+                  const draft = orderRatingDrafts[group.key] || {
+                    rating: group.order_rating || 5,
+                    comment: group.order_feedback_comment || '',
+                  };
+                  const statusBadgeColor = (st) => (
+                    st === 'pending' ? 'bg-yellow-100 text-yellow-800' :
+                    st === 'preparing' ? 'bg-blue-100 text-blue-800' :
+                    st === 'ready' ? 'bg-emerald-100 text-emerald-800' :
+                    'bg-gray-100 text-gray-800'
+                  );
+                  return (
+                    <div key={group.key} className="bg-white/85 backdrop-blur-sm p-4 sm:p-5 rounded-[22px] border border-white/70 shadow-[0_4px_20px_rgba(0,0,0,0.06)] relative overflow-hidden">
+                      <div className={`absolute top-0 left-0 w-full h-1 ${
+                        group.overallStatus === 'pending' ? 'bg-yellow-400' :
+                        group.overallStatus === 'preparing' ? 'bg-blue-400' :
+                        group.overallStatus === 'ready' ? 'bg-emerald-400' :
+                        'bg-gray-400'
+                      }`} />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-1 mb-3">
+                        <div>
+                          <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                            <Clock size={14} className="text-[var(--primary)]" />
+                            {group.timestamp ? new Date(group.timestamp * 1000).toLocaleString() : 'Just now'}
+                          </div>
+                          {group.is_prebooking && (
+                            <div className="text-xs font-bold text-orange-600 mt-0.5 flex items-center gap-1">
+                              <Calendar size={12} />
+                              Prebook Slot: {group.prebooking_datetime ? new Date(group.prebooking_datetime * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : `${group.time_slot}:00`}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${group.is_prebooking ? 'bg-orange-100 text-orange-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                            {group.is_prebooking ? 'Prebook' : 'Dine-In'}
+                          </span>
+                          <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-full">
+                            {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex flex-col items-end gap-2">
-                        <span className="text-sm font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg">Qty: {order.quantity}</span>
-                        <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md ${
-                          order.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
-                          order.status === 'preparing' ? 'bg-blue-100 text-blue-800' :
-                          order.status === 'ready' ? 'bg-emerald-100 text-emerald-800' :
-                          'bg-gray-100 text-gray-800'
-                        }`}>{order.status}</span>
+
+                      <div className="overflow-x-auto rounded-2xl border border-slate-200/80 bg-white">
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                            <tr>
+                              <th className="px-3 py-2 font-bold">Item</th>
+                              <th className="px-3 py-2 font-bold text-center">Qty</th>
+                              <th className="px-3 py-2 font-bold text-right">Amount</th>
+                              <th className="px-3 py-2 font-bold text-right">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {group.items.map((itemRow, idx) => (
+                              <tr key={`${group.key}_${itemRow.item}_${idx}`}>
+                                <td className="px-3 py-2.5 font-semibold text-slate-800 capitalize">
+                                  <div>{itemRow.item}</div>
+                                  {itemRow.notes ? (
+                                    <div className="text-[11px] font-normal italic text-slate-500 mt-0.5">Note: {itemRow.notes}</div>
+                                  ) : null}
+                                </td>
+                                <td className="px-3 py-2.5 text-center font-bold text-slate-700">{itemRow.quantity}</td>
+                                <td className="px-3 py-2.5 text-right font-semibold text-slate-700">{money(itemRow.lineTotal)}</td>
+                                <td className="px-3 py-2.5 text-right">
+                                  <span className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md ${statusBadgeColor(itemRow.status)}`}>
+                                    {itemRow.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot className="bg-slate-50/80 border-t border-slate-200 text-xs font-bold text-slate-800">
+                            <tr>
+                              <td className="px-3 py-2">
+                                Total ({group.totalQuantity} qty)
+                                {group.discount > 0 ? <span className="ml-2 text-[11px] text-emerald-700">(-{money(group.discount)} prebook)</span> : null}
+                              </td>
+                              <td className="px-3 py-2 text-center">{group.totalQuantity}</td>
+                              <td className="px-3 py-2 text-right text-[var(--primary)]">{money(group.totalAmount)}</td>
+                              <td className="px-3 py-2" />
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+
+                      <div className="mt-3 pt-3 border-t border-slate-200/70">
+                        {!isEditing && group.order_rating ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50/70 px-3.5 py-2.5 border border-amber-200/70">
+                            <div className="flex flex-col gap-0.5">
+                              <div className="flex items-center gap-1">
+                                <span className="text-xs font-bold text-slate-700 mr-1">Your Rating:</span>
+                                {[1, 2, 3, 4, 5].map((starVal) => (
+                                  <Star key={starVal} size={14} className={starVal <= group.order_rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'} />
+                                ))}
+                                <span className="text-xs font-bold text-amber-800 ml-1">{group.order_rating}/5</span>
+                              </div>
+                              {group.order_feedback_comment ? (
+                                <p className="text-xs text-slate-600 italic">&ldquo;{group.order_feedback_comment}&rdquo;</p>
+                              ) : null}
+                            </div>
+                            <button
+                              type="button"
+                              className="text-xs font-bold text-[var(--primary)] hover:underline"
+                              onClick={() => {
+                                setOrderRatingDrafts((prev) => ({
+                                  ...prev,
+                                  [group.key]: {
+                                    rating: group.order_rating || 5,
+                                    comment: group.order_feedback_comment || '',
+                                  },
+                                }));
+                                setEditingOrderKey(group.key);
+                              }}
+                            >
+                              Edit Rating
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-2 rounded-2xl bg-slate-50/90 p-3 border border-slate-200/70">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Rate this order</span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 3, 4, 5].map((starVal) => (
+                                  <button
+                                    key={starVal}
+                                    type="button"
+                                    aria-label={`Rate ${starVal} stars`}
+                                    onClick={() => setOrderRatingDrafts((prev) => ({
+                                      ...prev,
+                                      [group.key]: { ...draft, rating: starVal },
+                                    }))}
+                                    className="p-0.5 transition-transform hover:scale-110"
+                                  >
+                                    <Star size={18} className={starVal <= draft.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'} />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                className="form-input text-xs py-2"
+                                placeholder="How was the food & prep time? (optional)"
+                                value={draft.comment}
+                                onChange={(e) => setOrderRatingDrafts((prev) => ({
+                                  ...prev,
+                                  [group.key]: { ...draft, comment: e.target.value },
+                                }))}
+                              />
+                              <button
+                                type="button"
+                                disabled={savingOrderKey === group.key}
+                                onClick={() => handleSaveOrderFeedback(group)}
+                                className="cn-button cn-button-primary text-xs px-3 py-2 shrink-0"
+                              >
+                                {savingOrderKey === group.key ? 'Saving...' : 'Rate'}
+                              </button>
+                              {group.order_rating && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingOrderKey(null)}
+                                  className="cn-button cn-button-secondary text-xs px-2.5 py-2 shrink-0"
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
-                    {order.notes ? (
-                      <div className="mt-1 pt-3 border-t border-slate-100 flex items-start gap-2 text-sm text-slate-600 italic">
-                        <span className="font-bold not-italic shrink-0 text-slate-800">Notes:</span> {order.notes}
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {activeMobileView === 'feedback' && (
+        <main className="mx-auto max-w-2xl pt-24 pb-32 px-4 animate-in fade-in duration-500 relative z-10 space-y-6">
+          <div className="glass-card p-6 border-t-4 border-[var(--primary)] shadow-2xl rounded-[32px]">
+            <h2 className="font-['Righteous'] text-2xl sm:text-3xl mb-2 text-[var(--on-surface)] flex items-center gap-3">
+              <MessageSquare size={26} className="text-[var(--primary)]" />
+              Rate Entire System
+            </h2>
+            <p className="text-sm text-[var(--on-surface-variant)] mb-5">
+              Share your overall feedback on BiteSpeed (ordering experience, speed, canteen quality). You can also rate individual orders in the History tab.
+            </p>
+
+            <form onSubmit={handleSubmitSystemFeedback} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                  Overall System Rating
+                </label>
+                <div className="flex items-center gap-2">
+                  {[1, 2, 3, 4, 5].map((starVal) => (
+                    <button
+                      key={starVal}
+                      type="button"
+                      aria-label={`Rate system ${starVal} stars`}
+                      onClick={() => setSystemRating(starVal)}
+                      className="p-1 transition-transform hover:scale-110"
+                    >
+                      <Star size={28} className={starVal <= systemRating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'} />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-sm font-bold text-slate-700">{systemRating} / 5</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                  Your Review / Suggestions
+                </label>
+                <textarea
+                  rows={3}
+                  className="form-input resize-none"
+                  placeholder="Tell management and admin what's working great or what can be improved..."
+                  value={systemComment}
+                  onChange={(e) => setSystemComment(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingSystemFb}
+                className="cn-button cn-button-primary w-full h-12 text-base"
+              >
+                <Check size={18} />
+                {submittingSystemFb ? 'Submitting...' : 'Submit System Feedback'}
+              </button>
+            </form>
+          </div>
+
+          <div className="glass-card p-6 rounded-[28px] shadow-xl">
+            <h3 className="font-['Righteous'] text-xl text-slate-800 mb-4">Your Past System Reviews</h3>
+            {userSystemFeedbacks.length === 0 ? (
+              <p className="text-sm text-slate-500">You haven&apos;t submitted a system review yet.</p>
+            ) : (
+              <div className="space-y-3">
+                {userSystemFeedbacks.map((fb) => (
+                  <div key={fb.id} className="rounded-2xl bg-white/80 p-4 border border-slate-200/70">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((starVal) => (
+                          <Star key={starVal} size={15} className={starVal <= fb.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'} />
+                        ))}
+                        <span className="text-xs font-bold text-slate-700 ml-1">{fb.rating}/5</span>
                       </div>
-                    ) : null}
-                    {order.is_prebooking ? (
-                      <div className="mt-1 pt-3 border-t border-slate-100 flex items-center justify-between text-sm font-bold text-orange-600">
-                        <span className="flex items-center gap-1"><Calendar size={14}/> Prebook Slot</span>
-                        <span>{order.time_slot}:00</span>
-                      </div>
-                    ) : null}
+                      <span className="text-[11px] font-medium text-slate-400">
+                        {fb.created_at ? new Date(fb.created_at * 1000).toLocaleString() : ''}
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-700">
+                      {fb.comment ? fb.comment : <span className="italic text-slate-400">No comment</span>}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -617,9 +975,9 @@ const BookingInterface = ({ onLogout, username }) => {
         </button>
       )}
 
-      <nav className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center bg-white/90 backdrop-blur-xl border border-[var(--outline-variant)] shadow-[0_8px_30px_rgb(0,0,0,0.12)] rounded-full p-1.5 gap-1 w-max">
+      <nav className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center bg-white/90 backdrop-blur-xl border border-[var(--outline-variant)] shadow-[0_8px_30px_rgb(0,0,0,0.12)] rounded-full p-1.5 gap-1 w-max max-w-[calc(100vw-24px)]">
         <button 
-          className={`font-righteous flex items-center justify-center gap-2 px-6 py-3 rounded-full text-sm tracking-wide transition-all ${activeMobileView === 'menu' ? 'bg-yellow-400 text-slate-900 shadow-lg' : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'}`} 
+          className={`font-righteous flex items-center justify-center gap-2 px-4 sm:px-6 py-3 rounded-full text-xs sm:text-sm tracking-wide transition-all ${activeMobileView === 'menu' ? 'bg-yellow-400 text-slate-900 shadow-lg' : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'}`} 
           onClick={() => { setActiveMobileView('menu'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} 
           type="button"
         >
@@ -627,12 +985,20 @@ const BookingInterface = ({ onLogout, username }) => {
           Order
         </button>
         <button 
-          className={`font-righteous flex items-center justify-center gap-2 px-6 py-3 rounded-full text-sm tracking-wide transition-all ${activeMobileView === 'orders' ? 'bg-yellow-400 text-slate-900 shadow-lg' : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'}`} 
+          className={`font-righteous flex items-center justify-center gap-2 px-4 sm:px-6 py-3 rounded-full text-xs sm:text-sm tracking-wide transition-all ${activeMobileView === 'orders' ? 'bg-yellow-400 text-slate-900 shadow-lg' : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'}`} 
           onClick={() => { setActiveMobileView('orders'); fetchHistory(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} 
           type="button"
         >
           <History size={18} />
           History
+        </button>
+        <button 
+          className={`font-righteous flex items-center justify-center gap-2 px-4 sm:px-6 py-3 rounded-full text-xs sm:text-sm tracking-wide transition-all ${activeMobileView === 'feedback' ? 'bg-yellow-400 text-slate-900 shadow-lg' : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'}`} 
+          onClick={() => { setActiveMobileView('feedback'); fetchMyFeedback(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} 
+          type="button"
+        >
+          <MessageSquare size={18} />
+          Feedback
         </button>
       </nav>
     </div>

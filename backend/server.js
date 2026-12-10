@@ -114,6 +114,9 @@ const buildActionDescription = (req) => {
     if (url === '/api/admin/unfreeze_user') return `Unfroze cooldown for user: ${body.username}`;
     if (url === '/api/admin/recent_data') return `Viewed recent orders dataset`;
     if (url === '/api/admin/remove_data') return `Deleted data record ID: ${body.id}`;
+    if (url === '/api/feedback' && method === 'POST') return `Submitted ${body.feedback_type || 'system'} feedback (${body.rating || '?'} stars)`;
+    if (url.startsWith('/api/feedback/user/')) return `Viewed personal feedback history`;
+    if (url.startsWith('/api/admin/feedback')) return `Viewed all user feedback & ratings`;
     return `${method} ${url}`;
 };
 
@@ -306,23 +309,173 @@ app.post('/api/order', async (req, res) => {
 
 app.get('/api/history/:username', async (req, res) => {
     try {
+        await ensureFeedbackTable();
         const username = req.params.username;
-        const result = await pool.query('SELECT * FROM orders WHERE user_id = $1 AND quantity > 0 ORDER BY order_timestamp DESC, item ASC LIMIT 50', [username]);
-        const history = result.rows.map(row => ({
-            item: row.item,
-            time_slot: parseInt(row.time_slot),
-            quantity: parseInt(row.quantity),
-            timestamp: parseInt(row.order_timestamp),
-            is_prebooking: parseInt(row.is_prebooking) === 1,
-            prebooking_datetime: row.prebooking_datetime ? parseInt(row.prebooking_datetime) : null,
-            is_delivered: row.is_delivered === 'True',
-            status: row.status ? row.status.trim() : (row.is_delivered === 'True' ? 'delivered' : 'pending'),
-            notes: row.instructions ? row.instructions.trim() : ''
-        }));
+        const [result, fbResult] = await Promise.all([
+            pool.query('SELECT * FROM orders WHERE user_id = $1 AND quantity > 0 ORDER BY order_timestamp DESC, item ASC LIMIT 250', [username]),
+            pool.query('SELECT order_timestamp, rating, comment, created_at FROM feedback WHERE username = $1 AND feedback_type = $2', [username, 'order'])
+        ]);
+        const fbMap = {};
+        fbResult.rows.forEach(fb => {
+            if (fb.order_timestamp !== null && fb.order_timestamp !== undefined) {
+                fbMap[String(fb.order_timestamp)] = {
+                    rating: parseInt(fb.rating, 10),
+                    comment: fb.comment || '',
+                    created_at: parseInt(fb.created_at, 10)
+                };
+            }
+        });
+        const history = result.rows.map(row => {
+            const ts = parseInt(row.order_timestamp, 10);
+            const fb = fbMap[String(ts)] || null;
+            return {
+                item: row.item,
+                time_slot: parseInt(row.time_slot, 10),
+                quantity: parseInt(row.quantity, 10),
+                timestamp: ts,
+                is_prebooking: parseInt(row.is_prebooking, 10) === 1,
+                prebooking_datetime: row.prebooking_datetime ? parseInt(row.prebooking_datetime, 10) : null,
+                is_delivered: row.is_delivered === 'True',
+                status: row.status ? row.status.trim() : (row.is_delivered === 'True' ? 'delivered' : 'pending'),
+                notes: row.instructions ? row.instructions.trim() : '',
+                order_rating: fb ? fb.rating : null,
+                order_feedback_comment: fb ? fb.comment : '',
+                order_feedback_at: fb ? fb.created_at : null
+            };
+        });
         res.status(200).json(history);
     } catch (error) {
         console.error('Error reading history:', error);
         res.status(500).json({ error: 'Failed to fetch history' });
+    }
+});
+
+let feedbackTableReady = false;
+const ensureFeedbackTable = async () => {
+    if (feedbackTableReady) return;
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS feedback (
+            id SERIAL PRIMARY KEY,
+            username TEXT NOT NULL,
+            feedback_type TEXT NOT NULL CHECK (feedback_type IN ('order', 'system')),
+            order_timestamp BIGINT,
+            order_items TEXT DEFAULT '',
+            rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+            comment TEXT DEFAULT '',
+            created_at BIGINT NOT NULL
+        )
+    `);
+    feedbackTableReady = true;
+};
+ensureFeedbackTable().catch((err) => console.error('Failed to initialize feedback table:', err));
+
+const formatFeedbackRow = (row) => ({
+    id: parseInt(row.id, 10),
+    username: row.username,
+    feedback_type: row.feedback_type,
+    order_timestamp: row.order_timestamp !== null && row.order_timestamp !== undefined ? parseInt(row.order_timestamp, 10) : null,
+    order_items: row.order_items || '',
+    rating: parseInt(row.rating, 10),
+    comment: row.comment || '',
+    created_at: parseInt(row.created_at, 10)
+});
+
+app.post('/api/feedback', async (req, res) => {
+    try {
+        await ensureFeedbackTable();
+        const { username, feedback_type, order_timestamp, order_items, rating, comment } = req.body || {};
+        const cleanUser = typeof username === 'string' ? username.trim() : '';
+        const cleanType = feedback_type === 'order' ? 'order' : (feedback_type === 'system' ? 'system' : '');
+        const parsedRating = parseInt(rating, 10);
+        const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+        const cleanItems = typeof order_items === 'string' ? order_items.trim() : '';
+
+        if (!cleanUser) return res.status(400).json({ error: 'Username is required' });
+        if (!cleanType) return res.status(400).json({ error: 'Invalid feedback type' });
+        if (Number.isNaN(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+            return res.status(400).json({ error: 'Rating must be between 1 and 5' });
+        }
+
+        const now = Math.floor(Date.now() / 1000);
+        if (cleanType === 'order') {
+            const parsedOrderTs = parseInt(order_timestamp, 10);
+            if (Number.isNaN(parsedOrderTs) || parsedOrderTs <= 0) {
+                return res.status(400).json({ error: 'Valid order timestamp is required for order feedback' });
+            }
+            const existing = await pool.query(
+                'SELECT id FROM feedback WHERE username = $1 AND feedback_type = $2 AND order_timestamp = $3 LIMIT 1',
+                [cleanUser, 'order', parsedOrderTs]
+            );
+            let saved;
+            if (existing.rows.length > 0) {
+                saved = await pool.query(
+                    'UPDATE feedback SET rating = $1, comment = $2, order_items = COALESCE(NULLIF($3, \'\'), order_items), created_at = $4 WHERE id = $5 RETURNING *',
+                    [parsedRating, cleanComment, cleanItems, now, existing.rows[0].id]
+                );
+            } else {
+                saved = await pool.query(
+                    'INSERT INTO feedback (username, feedback_type, order_timestamp, order_items, rating, comment, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+                    [cleanUser, 'order', parsedOrderTs, cleanItems, parsedRating, cleanComment, now]
+                );
+            }
+            return res.status(200).json({ message: 'Order feedback saved', feedback: formatFeedbackRow(saved.rows[0]) });
+        }
+
+        const saved = await pool.query(
+            'INSERT INTO feedback (username, feedback_type, order_timestamp, order_items, rating, comment, created_at) VALUES ($1, $2, NULL, $3, $4, $5, $6) RETURNING *',
+            [cleanUser, 'system', '', parsedRating, cleanComment, now]
+        );
+        return res.status(200).json({ message: 'System feedback submitted', feedback: formatFeedbackRow(saved.rows[0]) });
+    } catch (error) {
+        console.error('Error saving feedback:', error);
+        res.status(500).json({ error: 'Failed to save feedback' });
+    }
+});
+
+app.get('/api/feedback/user/:username', async (req, res) => {
+    try {
+        await ensureFeedbackTable();
+        const username = req.params.username;
+        const result = await pool.query(
+            'SELECT * FROM feedback WHERE username = $1 ORDER BY created_at DESC, id DESC',
+            [username]
+        );
+        const rows = result.rows.map(formatFeedbackRow);
+        res.status(200).json({
+            orderFeedbacks: rows.filter(r => r.feedback_type === 'order'),
+            systemFeedbacks: rows.filter(r => r.feedback_type === 'system')
+        });
+    } catch (error) {
+        console.error('Error fetching user feedback:', error);
+        res.status(500).json({ error: 'Failed to fetch user feedback' });
+    }
+});
+
+app.get('/api/admin/feedback', async (req, res) => {
+    try {
+        await ensureFeedbackTable();
+        const result = await pool.query('SELECT * FROM feedback ORDER BY created_at DESC, id DESC');
+        const feedbacks = result.rows.map(formatFeedbackRow);
+        const orderFeedbacks = feedbacks.filter(f => f.feedback_type === 'order');
+        const systemFeedbacks = feedbacks.filter(f => f.feedback_type === 'system');
+        const avg = (list) => list.length > 0
+            ? Number((list.reduce((acc, cur) => acc + cur.rating, 0) / list.length).toFixed(2))
+            : 0;
+
+        res.status(200).json({
+            summary: {
+                totalCount: feedbacks.length,
+                orderCount: orderFeedbacks.length,
+                systemCount: systemFeedbacks.length,
+                avgOverallRating: avg(feedbacks),
+                avgOrderRating: avg(orderFeedbacks),
+                avgSystemRating: avg(systemFeedbacks)
+            },
+            feedbacks
+        });
+    } catch (error) {
+        console.error('Error fetching admin feedback:', error);
+        res.status(500).json({ error: 'Failed to fetch feedback list' });
     }
 });
 

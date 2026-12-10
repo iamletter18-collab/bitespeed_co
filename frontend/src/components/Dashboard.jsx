@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, LogOut, RefreshCw, Settings, Clock, ShoppingCart } from 'lucide-react';
+import { BarChart3, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, LogOut, MessageSquare, RefreshCw, Settings, Clock, ShoppingCart } from 'lucide-react';
 import iconImg from '../../assets/icon.png';
 
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { getDemand, getTodayOrders, updateOrderStatus, getDemandByDate, getIngredientsForecast, subscribeToModelUpdates, retrainModel, getModelStatus } from '../services/api';
 import EnvironmentSettings from './EnvironmentSettings';
+import FeedbackTab from './FeedbackTab';
 import { PRICES, COSTS } from '../data/items';
 
 const IconImgComponent = ({ size, className }) => <img src={iconImg} alt="" className={`object-contain ${className || ''}`} style={{ width: size, height: size }} />;
@@ -248,6 +249,7 @@ const Dashboard = ({ onLogout }) => {
         {activeTab === 'ingredients' && (
           <IngredientsView initialIngredients={ingredients} onRefresh={fetchData} />
         )}
+        {activeTab === 'feedback' && <FeedbackTab />}
       </main>
 
       <nav className="bottom-nav">
@@ -262,6 +264,10 @@ const Dashboard = ({ onLogout }) => {
         <button className={activeTab === 'ingredients' ? 'active' : ''} onClick={() => setActiveTab('ingredients')} type="button">
           <ShoppingCart className="mx-auto mb-1" size={18} />
           Ingredients
+        </button>
+        <button className={activeTab === 'feedback' ? 'active' : ''} onClick={() => setActiveTab('feedback')} type="button">
+          <MessageSquare className="mx-auto mb-1" size={18} />
+          Feedback
         </button>
         <button className={activeTab === 'settings' ? 'active' : ''} onClick={() => setActiveTab('settings')} type="button">
           <Settings className="mx-auto mb-1" size={18} />
@@ -287,6 +293,7 @@ const Header = ({ activeTab, setActiveTab, onLogout }) => (
           ['orders', 'Orders', ClipboardList],
           ['demand', 'Demand', BarChart3],
           ['ingredients', 'Ingredients', ShoppingCart],
+          ['feedback', 'Feedback', MessageSquare],
           ['settings', 'Settings', Settings],
         ].map(([id, label, Icon]) => (
           <button key={id} className={`cn-button hide-mobile ${activeTab === id ? 'cn-button-primary' : 'cn-button-secondary'}`} onClick={() => setActiveTab(id)} type="button">

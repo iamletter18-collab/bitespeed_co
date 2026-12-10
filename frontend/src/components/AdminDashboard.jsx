@@ -5,6 +5,7 @@ import {
   Check,
   Database,
   LogOut,
+  MessageSquare,
   RefreshCw,
   Shield,
   Trash2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import EnvironmentSettings from './EnvironmentSettings';
+import FeedbackTab from './FeedbackTab';
 import {
   getPendingUsers,
   approveUser,
@@ -170,14 +172,16 @@ const AdminDashboard = ({ onLogout }) => {
           />
         )}
         {activeTab === 'intelligence' && <MenuIntelligence />}
+        {activeTab === 'feedback' && <FeedbackTab />}
         {activeTab === 'settings' && <EnvironmentSettings />}
       </main>
 
       <nav className="bottom-nav">
         <button className={activeTab === 'demand' ? 'active' : ''} onClick={() => setActiveTab('demand')} type="button"><BarChart3 className="mx-auto mb-1" size={18} />Demand</button>
-        <button className={activeTab === 'intelligence' ? 'active' : ''} onClick={() => setActiveTab('intelligence')} type="button"><BarChart3 className="mx-auto mb-1" size={18} />Intelligence</button>
+        <button className={activeTab === 'intelligence' ? 'active' : ''} onClick={() => setActiveTab('intelligence')} type="button"><BarChart3 className="mx-auto mb-1" size={18} />Intel</button>
         <button className={activeTab === 'orders' ? 'active' : ''} onClick={() => setActiveTab('orders')} type="button"><Database className="mx-auto mb-1" size={18} />Data</button>
         <button className={activeTab === 'users' ? 'active' : ''} onClick={() => setActiveTab('users')} type="button"><Users className="mx-auto mb-1" size={18} />Users</button>
+        <button className={activeTab === 'feedback' ? 'active' : ''} onClick={() => setActiveTab('feedback')} type="button"><MessageSquare className="mx-auto mb-1" size={18} />Feedback</button>
         <button className={activeTab === 'settings' ? 'active' : ''} onClick={() => setActiveTab('settings')} type="button"><Shield className="mx-auto mb-1" size={18} />Settings</button>
       </nav>
     </div>
@@ -200,6 +204,7 @@ const Header = ({ activeTab, setActiveTab, onLogout }) => (
           ['intelligence', 'Intelligence', BarChart3],
           ['orders', 'Data', Database],
           ['users', 'Users', Users],
+          ['feedback', 'Feedback', MessageSquare],
           ['settings', 'Settings', Shield],
         ].map(([id, label, Icon]) => (
           <button key={id} className={`cn-button hide-mobile ${activeTab === id ? 'cn-button-primary' : 'cn-button-secondary'}`} onClick={() => setActiveTab(id)} type="button">

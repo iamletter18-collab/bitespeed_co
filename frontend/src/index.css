@@ -496,7 +496,7 @@ img {
   z-index: 50;
   display: none;
   min-height: 72px;
-  padding: 8px 16px max(8px, env(safe-area-inset-bottom));
+  padding: 8px 8px max(8px, env(safe-area-inset-bottom));
   background: rgba(255, 255, 255, 0.92);
   border-top: 1px solid rgba(216, 195, 173, 0.56);
   backdrop-filter: blur(20px);
@@ -504,10 +504,12 @@ img {
 
 .bottom-nav button {
   flex: 1;
+  min-width: 0;
   min-height: 52px;
+  padding-inline: 4px;
   border-radius: 18px;
   color: var(--on-surface-variant);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
 }
 
